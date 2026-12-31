@@ -15,16 +15,18 @@ const hex = (c) => '#' + c.toString(16).padStart(6, '0');
 export class RaceState {
   constructor(app, cfg) { this.app = app; this.cfg = cfg; this.acc = 0; this.paused = false; }
 
+  entrants() { const { cfg } = this, L = store.loadout; return cfg.cup ? cfg.cup.grid() : cfg.mode === 'race' ? makeField(L) : [{ driver: driverById(L.driver), kart: kartById(L.kart), isPlayer: true }]; }
+
   enter() {
-    const { app, cfg } = this, L = store.loadout, me = { driver: driverById(L.driver), kart: kartById(L.kart), isPlayer: true };
-    const entrants = cfg.cup ? cfg.cup.grid() : cfg.mode === 'race' ? makeField(L) : [me];
-    this.race = new Race({ trackDef: cfg.track, mode: cfg.mode, difficulty: cfg.difficulty, entrants }); this.view = new RaceView(this.race, app.engine, store.settings);
+    const { app, cfg } = this;
+    this.race = new Race({ trackDef: cfg.track, mode: cfg.mode, difficulty: cfg.difficulty, entrants: this.entrants(), seed: cfg.seed, online: !!cfg.online }); this.view = new RaceView(this.race, app.engine, store.settings);
     if (cfg.mode === 'time') { this.rec = new GhostRecorder(); const g = store.ghosts[cfg.track.id]; if (g) this.view.setGhost(new GhostPlayer(g.d), driverById(g.driver), kartById(g.kart)); }
     this.root = h('div.screen'); app.ui.append(this.root); this.hud = new Hud(this.race, app.portraits, { settings: store.settings, portraits: app.portraits, known: app.knownItems }); this.hud.el.hidden = true; this.root.append(this.hud.el);
     this.view.prewarm(); app.audio.startRace(this.race); app.audio.song(cfg.track.musicKey); this.race.bus.on('finish', (d) => { if (d.kart === this.race.player) this.onFinish(d); });
     this.overlay = h('div.screen'); this.root.append(this.overlay); app.input.capture = true; app.input.clear(); this.offKey = app.input.onKey((e) => this.key(e)); this.onBlur = () => { if (document.hidden && this.race.phase !== 'over' && !this.finished) this.pause(); }; document.addEventListener('visibilitychange', this.onBlur);
-    if (!store.seenHelp) this.help(); else this.intro();
+    this.begin();
   }
+  begin() { if (!store.seenHelp) this.help(); else this.intro(); }
   exit() { this.app.engine.renderer.info.reset(); document.removeEventListener('visibilitychange', this.onBlur); this.offKey?.(); this.app.input.capture = false; this.app.nav.set(null); this.app.audio.pause(false); this.app.audio.stopRace(); this.hud.dispose(); this.view.dispose(); this.race.dispose(); this.root.remove(); clearTimeout(this.rt); }
 
   help() {

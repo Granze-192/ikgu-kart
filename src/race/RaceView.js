@@ -24,6 +24,7 @@ export class RaceView {
     this.fx = { glow: new ParticlePool(2600, true), solid: new ParticlePool(1800, false) }; this.skids = new SkidMarks(); this.scene.add(this.skids.mesh, this.fx.solid.mesh, this.fx.glow.mesh);
     this.items = new ItemView(race, this.scene, this.fx); this.hazards = new HazardView(race, this.scene, this.fx);
     this.karts = race.karts.map((k, i) => new KartView(k, this, i + 1)); this.byKart = new Map(race.karts.map((k, i) => [k, this.karts[i]]));
+    this.tags = this.karts.filter((v) => v.k.human && !v.k.isPlayer).map((v) => this.nameTag(v));
     this.chase = new ChaseCamera(this.cam, settings); this.cine = new CinematicCamera(this.cam, race.track); this.mode = 'intro'; this.speedFx = 0;
     engine.post?.setTheme(theme); this.bind();
   }
@@ -48,6 +49,14 @@ export class RaceView {
     b.on('finish', (d) => { if (d.kart === me) { this.confetti(d.kart.pos, 260); this.finishT = 0; this.mode = 'finish'; this.cine.t = 0; } else if (d.kart.pos.distanceToSquared(this.cam.position) < 3000) this.confetti(d.kart.pos, 50); });
     b.on('hazardSmash', (d) => this.explosion(d.hazard.pos, 2.5, 'smash'));
   }
+
+  /** Floating name over another person's kart. */
+  nameTag(v) {
+    const c = document.createElement('canvas'); c.width = 512; c.height = 112; const x = c.getContext('2d'); x.font = '700 62px Kanit, sans-serif'; const w = Math.min(500, x.measureText(v.k.name).width + 56);
+    x.fillStyle = 'rgba(29,36,72,.86)'; x.beginPath(); x.roundRect(256 - w / 2, 10, w, 84, 24); x.fill(); x.fillStyle = '#' + v.k.driver.color.toString(16).padStart(6, '0'); x.beginPath(); x.roundRect(256 - w / 2, 10, w, 84, 24); x.save(); x.clip(); x.fillRect(256 - w / 2, 84, w, 12); x.restore(); x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(v.k.name, 256, 50, 452);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthWrite: false, fog: false, toneMapped: false })); s.renderOrder = 7; this.scene.add(s); return { s, v };
+  }
+  placeTags() { for (const { s, v } of this.tags) { const d = v.root.position.distanceTo(this.cam.position), k = Math.max(3.1, Math.min(9, d * 0.13)); s.visible = v.root.visible && v.k.human && d < 110 && d > 3.2; s.position.copy(v.root.position); s.position.y += 2.35 + k * 0.1; s.scale.set(k, k * 0.21875, 1); } }
 
   explosion(pos, radius, type) {
     const g = this.fx.glow, s = this.fx.solid, k = radius / 6, melon = type === 'melon';
@@ -90,10 +99,11 @@ export class RaceView {
       else this.chase.update(dt, { pos: mv.pos, yaw: me.yaw, driftDir: me.drift.active ? me.drift.dir : 0, driftAngle: me.drift.angle, speed: me.speed, top: me.top, boosting: me.boost.time > 0 || me.star > 0, vel: me.vel, back: me.input.lookBack && !me.finished, tumble: me.state !== 'normal' });
       const fast = this.mode === 'chase' && this.settings.speedEffects ? Math.max(0, (me.speed / me.top - 0.92) * 1.6) + (me.boost.time > 0 ? 0.55 : 0) : 0; this.speedFx += (Math.min(1.1, fast) - this.speedFx) * (1 - Math.exp(-6 * dt));
       if (this.mode === 'chase') F.set(Math.sin(this.chase.yaw), 0, Math.cos(this.chase.yaw)); else this.cam.getWorldDirection(F).setY(0).normalize();
+      this.placeTags();
       this.sky.follow(this.mode === 'intro' ? V.copy(this.cam.position).addScaledVector(F, 14).setY(this.cam.position.y - 6) : mv.pos, F);
     }
     this.engine.render(this.scene, this.cam, this.speedFx, dt);
   }
   resize(aspect) { this.cam.aspect = aspect; this.cam.updateProjectionMatrix(); }
-  dispose() { this.karts.forEach((k) => k.dispose()); this.ghostModel?.dispose(); this.items.dispose(); this.hazards.dispose(); this.track.dispose(); this.scenery.dispose(); this.sky.dispose(); this.fx.glow.dispose(); this.fx.solid.dispose(); this.skids.dispose(); this.scene.clear(); }
+  dispose() { this.karts.forEach((k) => k.dispose()); this.tags.forEach(({ s }) => { s.material.map.dispose(); s.material.dispose(); }); this.ghostModel?.dispose(); this.items.dispose(); this.hazards.dispose(); this.track.dispose(); this.scenery.dispose(); this.sky.dispose(); this.fx.glow.dispose(); this.fx.solid.dispose(); this.skids.dispose(); this.scene.clear(); }
 }

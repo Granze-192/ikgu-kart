@@ -23,9 +23,10 @@ const F = new Vector3(), R = new Vector3(), M = new Matrix4(), UP = new Vector3(
  * hits therefore flow into the handling without any special cases.
  */
 export class Kart {
-  constructor({ id, physics, track, stats, pace = 1, slot, bus, driver, kartDef, isPlayer = false }) {
+  constructor({ id, physics, track, stats, pace = 1, slot, bus, driver, kartDef, isPlayer = false, remote = false, human = isPlayer, name = driver.name }) {
     this.id = id; this.physics = physics; this.track = track; this.bus = bus;
     this.driver = driver; this.kartDef = kartDef; this.isPlayer = isPlayer;
+    this.remote = remote; this.human = human; this.name = name; // remote: simulated in somebody else's browser
     this.stats = stats;
     const n = (v) => (v - 1) / 9;
     this.top = BASE_SPEED * pace * lerp(0.95, 1.05, n(stats.speed));
@@ -90,7 +91,7 @@ export class Kart {
 
   /** Knock the kart out of control. Returns false if it was protected. */
   hit(kind, source = null) {
-    if (this.state === 'respawn' || this.finished && !this.isPlayer) return false;
+    if (this.remote || this.state === 'respawn' || this.finished && !this.isPlayer) return false;
     if (this.star > 0 || this.invuln > 0 || this.state !== 'normal') return false;
     if (this.shield > 0) {
       this.shield = 0; this.invuln = 0.8;
@@ -325,7 +326,7 @@ export class Kart {
   }
 
   bounce(vy) {
-    if (this.state === 'respawn') return;
+    if (this.remote || this.state === 'respawn') return;
     this.vel.y = vy; this.grounded = false; this.jumpLock = 0.2; this.airTime = 0;
     this.takeoffRamp = { bounce: true };
     this.writeVel();

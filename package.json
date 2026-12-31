@@ -9,6 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node tests/sim.mjs",
+    "test:online": "node tests/net.mjs",
     "test:shortcuts": "node tests/branch.mjs",
     "map": "node tests/map.mjs track-maps.svg"
   },
@@ -16,6 +17,7 @@
     "@dimforge/rapier3d-compat": "^0.21.0",
     "@fontsource/dela-gothic-one": "^5.3.1",
     "@fontsource/kanit": "^5.3.1",
+    "peerjs": "^1.5.5",
     "three": "^0.188.0"
   },
   "devDependencies": {

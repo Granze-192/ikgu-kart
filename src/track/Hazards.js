@@ -1,5 +1,5 @@
 import { Vector3 } from 'three';
-import { loopDelta, mod } from '../core/MathUtils.js';
+import { Rng, loopDelta, mod } from '../core/MathUtils.js';
 
 const near = (k, pos, r, h = 1.7) => {
   const dx = k.pos.x - pos.x, dz = k.pos.z - pos.z;
@@ -54,11 +54,12 @@ class Gate {
 /** Rock from the crater: shadow warning, impact blast, then a smouldering boulder. */
 class Meteor {
   constructor(d, race) {
-    this.type = 'meteor'; this.d = d; this.s0 = d.s; this.s = d.s; this.path = race.track.main; this.rng = race.rng;
+    this.type = 'meteor'; this.d = d; this.s0 = d.s; this.s = d.s; this.path = race.track.main;
+    this.seed = race.seed + Math.round(d.s * 97); this.cycle = 0; // same rocks in every browser
     this.t = d.phase ?? 0; this.pos = new Vector3(); this.lat = 0; this.hitDone = true; this.pick();
   }
   static FALL = 1.35; static REST = 1.3;
-  pick() { this.lat = this.rng.range(-this.d.spread, this.d.spread); this.s = this.s0 + this.rng.range(-9, 9); this.path.at(this.s, this.lat, 0, this.pos); this.hitDone = false; }
+  pick() { const r = new Rng(this.seed + this.cycle++ * 7919); r.next(); this.lat = r.range(-this.d.spread, this.d.spread); this.s = this.s0 + r.range(-9, 9); this.path.at(this.s, this.lat, 0, this.pos); this.hitDone = false; }
   update(dt, race) {
     this.t += dt;
     if (this.t > this.d.period) { this.t -= this.d.period; this.pick(); }

@@ -17,8 +17,9 @@ const COUNTDOWN = 3.6;
  * phase: intro -> countdown -> racing -> over
  */
 export class Race {
-  constructor({ trackDef, mode = 'race', difficulty = 'normal', entrants, seed = Date.now(), track = null }) {
-    this.mode = mode; this.trackDef = trackDef; this.bus = new EventBus(); this.rng = new Rng(seed);
+  constructor({ trackDef, mode = 'race', difficulty = 'normal', entrants, seed = Date.now(), track = null, online = false }) {
+    this.mode = mode; this.trackDef = trackDef; this.bus = new EventBus(); this.rng = new Rng(seed); this.seed = seed;
+    this.online = online; this.net = null; this.clock = 0; // clock: seconds since the countdown began
     this.diff = difficultyById(difficulty); this.pace = this.diff.pace;
     this.track = track ?? new Track(trackDef);
     this.laps = mode === 'free' ? Infinity : trackDef.laps;
@@ -28,10 +29,10 @@ export class Race {
     this.line = new RacingLine(this.track.main);
     this.karts = entrants.map((e, i) => new Kart({
       id: i, physics: this.physics, track: this.track, stats: combinedStats(e.driver, e.kart), pace: this.pace,
-      slot: this.track.gridSlot(i), bus: this.bus, driver: e.driver, kartDef: e.kart, isPlayer: !!e.isPlayer,
+      slot: this.track.gridSlot(i), bus: this.bus, driver: e.driver, kartDef: e.kart, isPlayer: !!e.isPlayer, remote: !!e.remote, human: e.human, name: e.name,
     }));
     this.player = this.karts.find((k) => k.isPlayer) ?? null;
-    this.ai = this.karts.filter((k) => !k.isPlayer).map((k) => {
+    this.ai = this.karts.filter((k) => !k.isPlayer && !k.remote).map((k) => {
       const skill = clamp(this.diff.skill + this.rng.range(-0.14, 0.1), 0.2, 1);
       return new AIDriver(k, this, { skill, rng: this.rng });
     });
@@ -49,24 +50,25 @@ export class Race {
   update() {
     const dt = STEP;
     this.phaseTime += dt;
-    if (this.phase === 'intro') { this.hazards.update(dt); return; }
+    if (this.phase === 'intro') { if (!this.online) this.hazards.update(dt); return; }
+    this.clock += dt;
     if (this.phase === 'countdown') this.updateCountdown(dt);
     else this.time += dt;
 
     for (const a of this.ai) a.update(dt);
     if (this.autopilot) this.autopilot.update(dt);
-    for (const k of this.karts) k.update(dt);
+    for (const k of this.karts) if (k.remote) this.net?.drive(k, dt); else k.update(dt);
     this.physics.step();
-    for (const k of this.karts) k.postStep(dt);
+    for (const k of this.karts) if (k.remote) this.net?.settle(k); else k.postStep(dt);
     this.hazards.update(dt);
     if (this.phase !== 'countdown') {
       this.items.update(dt);
-      for (const k of this.karts) { this.trackFeatures(k, dt); this.progress(k, dt); }
+      for (const k of this.karts) if (!k.remote) { this.trackFeatures(k, dt); this.progress(k, dt); }
       this.contacts();
       this.slipstream(dt);
       this.updateRanks();
       this.paceControl(dt);
-      this.checkEnd(dt);
+      if (this.online) this.net?.checkOver(dt); else this.checkEnd(dt);
     }
   }
 
@@ -141,7 +143,7 @@ export class Race {
     k.lapStart = k.lap === 0 ? 0 : t;
     k.lap++;
     if (k.lap > this.laps) {
-      k.lap = this.laps; k.finished = true; k.finishTime = t; this.finishers.push(k); k.rank = this.finishers.length;
+      k.lap = this.laps; k.finished = true; k.finishTime = t; this.finishers.push(k); this.sortFinishers();
       if (k.isPlayer) {
         this.autopilot = new AIDriver(k, this, { skill: 0.7, rng: this.rng });
         k.input.item = false; k.item = null; k.orbs = 0;
@@ -149,6 +151,15 @@ export class Race {
       this.bus.emit('finish', { kart: k, rank: k.rank, time: t });
     } else if (k.lap === this.laps && this.laps > 1) this.bus.emit('finalLap', { kart: k });
   }
+
+  /** Online results arrive in any order, so places follow finish times. */
+  sortFinishers() { this.finishers.sort((a, b) => a.finishTime - b.finishTime).forEach((k, i) => { k.rank = i + 1; }); }
+  remoteFinish(k, time, laps) {
+    if (k.finished) return; k.finished = true; k.finishTime = time; k.lapTimes = laps; k.lap = this.laps; k.item = null;
+    this.finishers.push(k); this.sortFinishers(); this.updateRanks(); this.bus.emit('finish', { kart: k, rank: k.rank, time });
+  }
+  /** First checkpoint ahead of a kart, for karts taken over mid-race. */
+  nextCheckpoint(k) { const c = this.track.checkpoints; for (let i = 0; i < c.length; i++) if (c[i] > k.loc.s) return i; return 0; }
 
   contacts() {
     const ks = this.karts;
@@ -160,6 +171,7 @@ export class Race {
 
   slipstream(dt) {
     for (const k of this.karts) {
+      if (k.remote) continue;
       let on = false;
       if (k.speed > 20 && k.state === 'normal' && k.boost.time <= 0) {
         const fx = Math.sin(k.yaw), fz = Math.cos(k.yaw);
@@ -188,11 +200,13 @@ export class Race {
    * little when far behind; the swing depends on difficulty and nobody ever teleports.
    */
   paceControl(dt) {
-    const ref = this.player ?? this.karts[0];
+    // Online, bots pace themselves against the average of the people still racing
+    const people = this.online ? this.karts.filter((k) => k.human && !k.finished) : [];
+    const ref = people.length ? { dist: people.reduce((s, k) => s + k.dist, 0) / people.length } : this.player ?? this.karts[0];
     for (const a of this.ai) {
       const k = a.kart, gap = k.dist - ref.dist;
       const c = this.diff.catchUp;
-      const elastic = this.player && !this.player.finished ? clamp(-gap / 90, -1, 1) * (gap > 0 ? c * this.diff.wait : c) : 0;
+      const elastic = people.length || (this.player && !this.player.finished) ? clamp(-gap / 90, -1, 1) * (gap > 0 ? c * this.diff.wait : c) : 0;
       const spread = 1 - (1 - a.skill) * 0.05;
       k.paceMul = damp(k.paceMul, this.diff.aiPace * spread * (1 + elastic), 0.8, dt);
     }
@@ -212,7 +226,7 @@ export class Race {
     const total = this.track.length * this.laps;
     const rest = this.karts.filter((k) => !k.finished).sort((a, b) => b.dist - a.dist);
     let last = this.finishers.length ? this.finishers[this.finishers.length - 1].finishTime : 0;
-    const row = (k, time, est) => ({ kart: k, driver: k.driver, isPlayer: k.isPlayer, time, estimated: est, best: k.lapTimes.length ? Math.min(...k.lapTimes) : null });
+    const row = (k, time, est) => ({ kart: k, driver: k.driver, name: k.name, isPlayer: k.isPlayer, time, estimated: est, best: k.lapTimes.length ? Math.min(...k.lapTimes) : null });
     const out = this.finishers.map((k) => row(k, k.finishTime, false));
     for (const k of rest) {
       const avg = Math.max(12, k.dist / Math.max(5, this.time));

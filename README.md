@@ -16,6 +16,7 @@ Open the address Vite prints (usually http://localhost:5173). Needs Node 20.19 o
 | `npm run build` | Production build in `dist/` |
 | `npm run preview` | Serves the production build |
 | `npm test` | Simulates a full eight-kart race on all four tracks. Add `-- --diff=easy,normal,hard -v` for more |
+| `npm run test:online` | Simulates a four-player online race with lag, lost messages and wrong clocks |
 | `npm run test:shortcuts` | Compares lap times with and without each shortcut |
 | `npm run map` | Draws the track layouts to `track-maps.svg` |
 
@@ -37,6 +38,19 @@ Standard gamepads work too: right trigger or A to accelerate, left trigger to br
 
 If Windows offers Sticky Keys while you drift, turn its shortcut off under Settings, Accessibility, Keyboard.
 
+## Racing online
+
+Menu, **Online**, type a name, **Create a room**. Send the invite link or the five-character code. Up to eight people race together and bots can fill the empty seats. Points add up from race to race while the room is open.
+
+- The game must be served from a web address (GitHub Pages is enough). There is no server of your own to run: PeerJS's free public server introduces the browsers, then they talk to each other directly over WebRTC.
+- The host's browser runs the bots and starts the races. If the host closes the game, the room closes.
+- If someone else leaves mid-race, a bot takes over their kart. Late arrivals wait in the room for the next race.
+- The race cannot be paused online. Esc opens a menu while the race goes on.
+- Some school, office and mobile networks block direct connections between players. Those players see an error instead of the room.
+- To use your own meeting server, set `globalThis.SPARKWHEEL_PEER = { host, port, path, secure }` before the game loads.
+
+Each browser simulates its own kart and reports it 30 times a second; the others predict it in between. The player who is hit decides whether a hit counts, so items feel fair with lag.
+
 ## Where things live
 
 | Folder | Contents |
@@ -48,6 +62,7 @@ If Windows offers Sticky Keys while you drift, turn its shortcut off under Setti
 | `src/track` | Path maths, road builder, hazards, `definitions/` (layouts), `scenery/` (themes) |
 | `src/ai` | Racing line and driver |
 | `src/items` | Item odds, simulation, visuals |
+| `src/net` | Rooms, connections, clock sync, online race |
 | `src/race` | Race rules, race view, ghost |
 | `src/fx` | Sky, water, lava, particles, post-processing, procedural textures |
 | `src/audio` | Synth engine, sequencer, songs |

@@ -4,7 +4,6 @@ import { ITEMS, rollItem } from './ItemDefs.js';
 
 const V = new Vector3();
 const BOX_RESPAWN = 2.6;
-let nextId = 1;
 
 /** Item boxes, held items, projectiles and traps. Pure simulation; ItemView draws it. */
 export class ItemSystem {
@@ -13,18 +12,20 @@ export class ItemSystem {
     this.boxes = race.itemsEnabled ? race.track.itemBoxes.map((b) => ({ ...b, cool: 0 })) : [];
     this.shots = []; // hornets, melons, discs
     this.traps = []; // goo
+    this.nextId = 1;
   }
+  /** Unique across browsers: each kart's owner numbers its own. */
+  id(owner) { return owner.id * 100000 + this.nextId++; }
 
   update(dt) {
     const karts = this.race.karts;
     for (const b of this.boxes) {
       if (b.cool > 0) { b.cool -= dt; continue; }
       for (const k of karts) {
-        if (k.state === 'respawn' || k.finished) continue;
+        if (k.remote || k.state === 'respawn' || k.finished) continue;
         const dx = k.pos.x - b.pos.x, dy = k.pos.y - b.pos.y, dz = k.pos.z - b.pos.z;
         if (dx * dx + dz * dz < 3.2 && Math.abs(dy) < 2.6) {
-          b.cool = BOX_RESPAWN;
-          this.bus.emit('boxBreak', { kart: k, pos: b.pos });
+          this.take(this.boxes.indexOf(b), k);
           if (!k.item && k.roulette <= 0) this.startRoulette(k);
           break;
         }
@@ -55,14 +56,16 @@ export class ItemSystem {
       g.life -= dt; g.age += dt;
       let gone = g.life <= 0;
       for (const k of karts) {
-        if (gone || !k.grounded || (k === g.owner && g.age < 0.9)) continue;
+        if (gone || k.remote || !k.grounded || (k === g.owner && g.age < 0.9)) continue;
         if (k.pos.distanceToSquared(g.pos) < (g.r + 0.5) ** 2) {
-          if (k.star > 0 || k.hit('goo', g.owner) || k.invuln > 0) gone = true;
+          if (k.star > 0 || k.hit('goo', g.owner) || k.invuln > 0) { gone = true; this.bus.emit('claim', { kart: k, id: g.id, pos: g.pos }); }
         }
       }
       if (gone) { this.bus.emit('trapEnd', { trap: g }); this.traps.splice(i, 1); }
     }
   }
+
+  take(index, k) { const b = this.boxes[index]; if (!b) return; b.cool = BOX_RESPAWN; this.bus.emit('boxBreak', { kart: k, pos: b.pos, index }); }
 
   startRoulette(k) {
     const n = this.race.karts.length;
@@ -96,8 +99,28 @@ export class ItemSystem {
     if (k.orbs <= 0) { k.orbs = 0; k.item = null; k.itemCount = 0; }
   }
 
+  /** A shot or puddle made in another browser. `late` seconds are replayed so it appears where it is by now. */
+  remoteShot(owner, m, late) {
+    if (!this['step_' + m.type]) return; const p = this.spawn(m.type, owner, { id: m.id, life: { hornet: 9, melon: 3, disc: 5 }[m.type], bounces: 0, target: m.target, yaw: m.yaw, speed: m.sp, lat: m.lat, loc: { i: owner.loc.i, s: owner.loc.s, branch: owner.loc.branch, bi: owner.loc.bi } });
+    p.pos.fromArray(m.p); p.vel.fromArray(m.v); p.prev.copy(p.pos);
+    for (let t = 0; t < late; t += 1 / 60) { p.life -= 1 / 60; p.age += 1 / 60; if (!this['step_' + p.type](p, 1 / 60)) { p.life = 0; break; } }
+  }
+  remoteTrap(owner, m) {
+    const pos = new Vector3().fromArray(m.p), loc = {}; this.race.track.locate(pos, loc);
+    this.addTrap({ id: m.id, owner, pos, normal: new Vector3().fromArray(m.nr).normalize(), path: loc.path, s: loc.ps, lat: loc.lateral, r: 1.75, life: 28, age: 0 });
+  }
+  /** Another browser reports that one of its karts was touched by this shot or puddle. */
+  release(id, at) {
+    const i = this.shots.findIndex((p) => p.id === id); if (i >= 0) { const p = this.shots[i]; this.shots.splice(i, 1); if (p.type === 'melon') this.explode(p.pos.fromArray(at), 6.8, p.owner, 'melon'); this.bus.emit('shotEnd', { shot: p }); return; }
+    const j = this.traps.findIndex((g) => g.id === id); if (j >= 0) { this.bus.emit('trapEnd', { trap: this.traps[j] }); this.traps.splice(j, 1); }
+  }
+  addTrap(g) { this.traps.push(g); if (this.traps.length > 14) this.bus.emit('trapEnd', { trap: this.traps.shift() }); }
+
+  /** `from` is the kart that ran into the disc; a remote disc owner is told instead. */
+  takeOrb(k, from) { if (k.remote) this.bus.emit('orbTaken', { kart: k, from }); else this.loseOrb(k); }
+
   spawn(type, owner, extra) {
-    const p = { id: nextId++, type, owner, age: 0, pos: new Vector3(), prev: new Vector3(), vel: new Vector3(), ...extra };
+    const p = { id: extra.id ?? this.id(owner), type, owner, age: 0, pos: new Vector3(), prev: new Vector3(), vel: new Vector3(), ...extra };
     this.shots.push(p);
     return p;
   }
@@ -112,8 +135,8 @@ export class ItemSystem {
     const loc = {}; Object.assign(loc, { i: k.loc.i, branch: k.loc.branch, bi: k.loc.bi, s: k.loc.s });
     this.race.track.locate(pos, loc);
     const h = this.race.physics.hit;
-    this.traps.push({ id: nextId++, owner: k, pos, normal: new Vector3(h.nx, h.ny, h.nz), path: m, s: loc.ps, lat: loc.lateral, r: 1.75, life: 28, age: 0 });
-    if (this.traps.length > 14) { const g = this.traps.shift(); this.bus.emit('trapEnd', { trap: g }); }
+    const trap = { id: this.id(k), owner: k, pos, normal: new Vector3(h.nx, h.ny, h.nz), path: m, s: loc.ps, lat: loc.lateral, r: 1.75, life: 28, age: 0 };
+    this.addTrap(trap); this.bus.emit('trap', { trap });
   }
 
   throwMelon(k, back) {
@@ -122,6 +145,7 @@ export class ItemSystem {
     p.pos.copy(k.pos).addScaledVector(V, 1.6); p.pos.y += 1;
     const sp = back ? 6 : Math.max(12, k.speed) + 15;
     p.vel.set(V.x * sp, back ? 7 : 10.5, V.z * sp);
+    this.bus.emit('shot', { shot: p });
   }
 
   launchHornet(k) {
@@ -129,6 +153,7 @@ export class ItemSystem {
     const p = this.spawn('hornet', k, { life: 9, target, loc: { i: k.loc.i, s: k.loc.s } });
     p.pos.copy(k.pos).addScaledVector(this.fwd(k), 2.4); p.pos.y += 0.9;
     p.yaw = k.yaw; p.speed = 46 * (this.race.pace ?? 1); p.lat = k.loc.lateral;
+    this.bus.emit('shot', { shot: p });
   }
 
   fireDisc(k, back) {
@@ -138,13 +163,15 @@ export class ItemSystem {
     const sp = back ? 30 : 47 * (this.race.pace ?? 1);
     p.vel.set(V.x * sp, 0, V.z * sp);
     p.loc = { i: k.loc.i, s: k.loc.s, branch: k.loc.branch, bi: k.loc.bi };
+    this.bus.emit('shot', { shot: p });
   }
 
   /** True if the shot was absorbed or landed on somebody. */
   strike(p, kind, radius = 1.9) {
     for (const k of this.race.karts) {
-      if (k.state === 'respawn' || (k === p.owner && p.age < 0.6)) continue;
+      if (k.remote || k.state === 'respawn' || (k === p.owner && p.age < 0.6)) continue;
       if (k.pos.distanceToSquared(p.pos) > radius * radius) continue;
+      this.bus.emit('claim', { kart: k, id: p.id, pos: p.pos });
       if (k.orbs > 0) { this.loseOrb(k); this.bus.emit('orbBlock', { kart: k, pos: p.pos.clone() }); return true; }
       const landed = k.hit(kind, p.owner);
       if (landed) this.bus.emit('strike', { by: p.owner, on: k, type: p.type });
@@ -178,8 +205,9 @@ export class ItemSystem {
     p.vel.y -= 24 * dt;
     p.pos.addScaledVector(p.vel, dt);
     const d = this.race.physics.groundRay(p.pos.x, p.pos.y + 1.2, p.pos.z, 1.75);
-    const direct = this.race.karts.some((k) => (k !== p.owner || p.age > 0.6) && k.pos.distanceToSquared(p.pos) < 3.6);
+    const direct = this.race.karts.find((k) => !k.remote && (k !== p.owner || p.age > 0.6) && k.pos.distanceToSquared(p.pos) < 3.6);
     if (d < 0 && !direct && p.life > 0.05) return true;
+    if (direct) this.bus.emit('claim', { kart: direct, id: p.id, pos: p.pos });
     this.explode(p.pos, 6.8, p.owner, 'melon');
     return false;
   }
@@ -187,7 +215,7 @@ export class ItemSystem {
   explode(pos, radius, owner, type) {
     this.bus.emit('explosion', { pos: pos.clone(), radius, type });
     for (const k of this.race.karts) {
-      if (k.state === 'respawn' || k.pos.distanceToSquared(pos) > radius * radius) continue;
+      if (k.remote || k.state === 'respawn' || k.pos.distanceToSquared(pos) > radius * radius) continue;
       if (k.orbs > 0) { this.loseOrb(k); this.bus.emit('orbBlock', { kart: k, pos: k.pos.clone() }); continue; }
       if (k.hit('tumble', owner) && owner) this.bus.emit('strike', { by: owner, on: k, type });
     }
@@ -213,13 +241,13 @@ export class ItemSystem {
 
   orbContacts(k) {
     for (const o of this.race.karts) {
-      if (o === k || o.state !== 'normal' || o.invuln > 0) continue;
+      if (o === k || o.remote || o.state !== 'normal' || o.invuln > 0 || o.clash > this.race.clock) continue;
       if (o.pos.distanceToSquared(k.pos) < 7.5) {
-        if (o.orbs > 0) { this.loseOrb(o); this.loseOrb(k); this.bus.emit('orbBlock', { kart: o, pos: o.pos.clone() }); return; }
+        if (o.orbs > 0) { this.loseOrb(o); this.takeOrb(k, o); o.clash = this.race.clock + 0.35; this.bus.emit('orbBlock', { kart: o, pos: o.pos.clone() }); return; }
         const landed = o.hit('spin', k);
         if (landed) this.bus.emit('strike', { by: k, on: o, type: 'disc' });
-        this.loseOrb(k);
-        this.bus.emit('orbBlock', { kart: k, pos: o.pos.clone() });
+        this.takeOrb(k, o); o.clash = this.race.clock + 0.35;
+        this.bus.emit('orbBlock', { kart: o, pos: o.pos.clone() });
         return;
       }
     }
